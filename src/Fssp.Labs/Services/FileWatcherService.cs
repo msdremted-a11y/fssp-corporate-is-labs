@@ -1,68 +1,60 @@
-using Fssp.Labs.Etl;
+using System.Security.Cryptography;
+using Fssp.Labs.Messaging;
 using Microsoft.Extensions.Options;
 
 namespace Fssp.Labs.Services;
 
 /// <summary>
-/// Фоновая служба лабораторной №2: с настраиваемым интервалом перечисляет
-/// CSV-файлы верхнего уровня каталога incoming и передаёт новые из них в
-/// ETL-пайплайн. Относительные пути каталогов разрешаются от корня репозитория
-/// (двумя уровнями выше ContentRootPath = src/Fssp.Labs). Новизна определяется
-/// по SHA-256 содержимого (проверка по ImportBatches.FileHash выполняется
-/// внутри EtlPipeline): одинаковое содержимое под разными именами — тот же
-/// файл, разное содержимое под одним именем — новый файл. Каталог queued
-/// зарезервирован под RabbitMQ (лаб. №3).
+/// Фоновая служба лабораторной №3: с настраиваемым интервалом перечисляет
+/// CSV-файлы верхнего уровня каталога incoming и вместо прямого вызова
+/// ETL-пайплайна публикует в RabbitMQ (обмен fssp.imports, ключ csv)
+/// persistent JSON-сообщение ImportMessage, после чего перемещает файл из
+/// incoming в queued. Обработку файла выполняет RabbitConsumerService.
+/// Если публикация не удалась (брокер недоступен), файл остаётся в incoming
+/// и будет отправлен повторно одним из следующих циклов; повторная загрузка
+/// того же содержимого отсекается ETL-пайплайном по SHA-256.
 /// </summary>
 public sealed class FileWatcherService(
-    IServiceScopeFactory scopeFactory,
     IHostEnvironment environment,
     IOptions<TransportFileOptions> options,
+    IRabbitPublisher publisher,
     ILogger<FileWatcherService> logger) : BackgroundService
 {
     private readonly TransportFileOptions _options = options.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var incoming = ResolvePath(_options.IncomingDirectory);
-        var processed = ResolvePath(_options.ProcessedDirectory);
-        var failed = ResolvePath(_options.FailedDirectory);
+        var incoming = Resolve(_options.IncomingDirectory);
+        var queued = Resolve(_options.QueuedDirectory);
         Directory.CreateDirectory(incoming);
-        Directory.CreateDirectory(ResolvePath(_options.QueuedDirectory));
-        Directory.CreateDirectory(processed);
-        Directory.CreateDirectory(failed);
+        Directory.CreateDirectory(queued);
+        Directory.CreateDirectory(Resolve(_options.ProcessedDirectory));
+        Directory.CreateDirectory(Resolve(_options.FailedDirectory));
 
         var interval = TimeSpan.FromSeconds(Math.Max(1, _options.PollIntervalSeconds));
         logger.LogInformation(
-            "Наблюдение за транспортными файлами запущено: {Incoming}, интервал опроса {Seconds} с.",
-            incoming, (int)interval.TotalSeconds);
+            "Наблюдение за транспортными файлами запущено: {Incoming}, интервал опроса {Seconds} с. " +
+            "Файлы публикуются в RabbitMQ и перемещаются в {Queued}.",
+            incoming, (int)interval.TotalSeconds, queued);
 
         using var timer = new PeriodicTimer(interval);
         do
         {
-            await ProcessIncomingAsync(incoming, processed, failed, stoppingToken);
+            await ProcessIncomingAsync(incoming, queued, stoppingToken);
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private string ResolvePath(string path)
-    {
-        if (Path.IsPathRooted(path))
-            return Path.GetFullPath(path);
-
-        // Относительные пути (data/...) разрешаются от корня репозитория —
-        // двумя уровнями выше ContentRootPath (src/Fssp.Labs).
-        var repoRoot = Path.GetFullPath(Path.Combine(environment.ContentRootPath, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, path));
-    }
+    private string Resolve(string path) => TransportPaths.Resolve(environment, path);
 
     private async Task ProcessIncomingAsync(
-        string incoming, string processed, string failed, CancellationToken cancellationToken)
+        string incoming, string queued, CancellationToken cancellationToken)
     {
         foreach (var path in Directory.EnumerateFiles(incoming, "*.csv", SearchOption.TopDirectoryOnly))
         {
             try
             {
-                await ProcessFileAsync(path, processed, failed, cancellationToken);
+                await PublishFileAsync(path, queued, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -70,16 +62,15 @@ public sealed class FileWatcherService(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Файл {File} не обработан из-за ошибки, перемещаю в failed.", path);
-                TryMove(path, failed);
+                logger.LogError(ex,
+                    "Файл {File} не опубликован из-за ошибки, повтор в следующем цикле.", path);
             }
         }
     }
 
-    private async Task ProcessFileAsync(
-        string path, string processed, string failed, CancellationToken cancellationToken)
+    private async Task PublishFileAsync(string path, string queued, CancellationToken cancellationToken)
     {
-        EtlResult result;
+        byte[] bytes;
         await using (var stream = TryOpenExclusive(path))
         {
             if (stream is null)
@@ -90,22 +81,26 @@ public sealed class FileWatcherService(
                 return;
             }
 
-            // DbContext scoped, поэтому доступ к БД — через отдельный scope на файл.
-            using var scope = scopeFactory.CreateScope();
-            var pipeline = scope.ServiceProvider.GetRequiredService<IEtlPipeline>();
-            result = await pipeline.ProcessAsync(stream, Path.GetFileName(path), cancellationToken);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, cancellationToken);
+            bytes = buffer.ToArray();
         }
 
-        if (result.IsDuplicate)
-            logger.LogInformation(
-                "Файл {File}: дубликат по SHA-256 (пакет {BatchId}, статус {Status}), производства не создаются.",
-                path, result.BatchId, result.Status);
-        else
-            logger.LogInformation(
-                "Файл {File}: пакет {BatchId}, статус {Status}, строк {Total}, загружено {Loaded}, отклонено {Errors}.",
-                path, result.BatchId, result.Status, result.TotalRows, result.LoadedRows, result.ErrorRows);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var fileName = Path.GetFileName(path);
+        var target = TransportPaths.UniqueTarget(queued, fileName);
 
-        MoveToUnique(path, result.Status == "Failed" ? failed : processed);
+        var message = new ImportMessage
+        {
+            FileName = fileName,
+            DetectedAt = DateTimeOffset.Now,
+            FilePath = target,
+            FileHash = hash,
+        };
+
+        await publisher.PublishAsync(message, cancellationToken);
+        File.Move(path, target);
+        logger.LogInformation("Файл {File} перемещён в очередь обработки: {Target}.", path, target);
     }
 
     private static FileStream? TryOpenExclusive(string path)
@@ -124,32 +119,5 @@ public sealed class FileWatcherService(
         {
             return null;
         }
-    }
-
-    private void TryMove(string path, string directory)
-    {
-        try
-        {
-            MoveToUnique(path, directory);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Не удалось переместить файл {File} в каталог {Directory}.", path, directory);
-        }
-    }
-
-    private static void MoveToUnique(string path, string directory)
-    {
-        var name = Path.GetFileName(path);
-        var target = Path.Combine(directory, name);
-        if (File.Exists(target))
-        {
-            var stamped = string.Concat(
-                Path.GetFileNameWithoutExtension(name),
-                "-", DateTime.Now.ToString("yyyyMMddHHmmss"),
-                Path.GetExtension(name));
-            target = Path.Combine(directory, stamped);
-        }
-        File.Move(path, target);
     }
 }

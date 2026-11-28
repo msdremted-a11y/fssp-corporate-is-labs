@@ -1,6 +1,7 @@
 using Fssp.Labs.Api;
 using Fssp.Labs.Data;
 using Fssp.Labs.Etl;
+using Fssp.Labs.Messaging;
 using Fssp.Labs.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,6 +21,11 @@ builder.Services.AddScoped<IEtlPipeline, EtlPipeline>();
 builder.Services.Configure<TransportFileOptions>(
     builder.Configuration.GetSection(TransportFileOptions.SectionName));
 builder.Services.AddHostedService<FileWatcherService>();
+
+builder.Services.Configure<RabbitMqOptions>(
+    builder.Configuration.GetSection(RabbitMqOptions.SectionName));
+builder.Services.AddSingleton<IRabbitPublisher, RabbitPublisher>();
+builder.Services.AddHostedService<RabbitConsumerService>();
 
 var app = builder.Build();
 
