@@ -1,6 +1,7 @@
 using Fssp.Labs.Api;
 using Fssp.Labs.Data;
 using Fssp.Labs.Etl;
+using Fssp.Labs.Services;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -15,6 +16,10 @@ if (string.IsNullOrWhiteSpace(connectionString))
 
 builder.Services.AddDbContext<FsspDbContext>(options => options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IEtlPipeline, EtlPipeline>();
+
+builder.Services.Configure<TransportFileOptions>(
+    builder.Configuration.GetSection(TransportFileOptions.SectionName));
+builder.Services.AddHostedService<FileWatcherService>();
 
 var app = builder.Build();
 

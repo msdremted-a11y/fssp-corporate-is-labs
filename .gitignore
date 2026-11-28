@@ -16,11 +16,11 @@ out/
 # Рабочие данные лабораторных
 logs/*
 !logs/.gitkeep
-data/incoming/*
-data/queued/*
-data/processed/*
-data/failed/*
-!data/**/.gitkeep
+**/data/incoming/*
+**/data/queued/*
+**/data/processed/*
+**/data/failed/*
+!**/data/**/.gitkeep
 
 # Служебные файлы Superpowers
 .superpowers/
