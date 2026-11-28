@@ -1,0 +1,30 @@
+bin/
+obj/
+out/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+
+# Локальные секреты и конфигурация разработчика
+.env
+*.env
+**/appsettings.Development.json
+**/secrets.json
+
+# Рабочие данные лабораторных
+logs/*
+!logs/.gitkeep
+data/incoming/*
+data/queued/*
+data/processed/*
+data/failed/*
+!data/**/.gitkeep
+
+# Служебные файлы Superpowers
+.superpowers/
+
+# ОС
+Thumbs.db
+Desktop.ini
