@@ -6,10 +6,12 @@ namespace Fssp.Labs.Services;
 /// <summary>
 /// Фоновая служба лабораторной №2: с настраиваемым интервалом перечисляет
 /// CSV-файлы верхнего уровня каталога incoming и передаёт новые из них в
-/// ETL-пайплайн. Новизна определяется по SHA-256 содержимого (проверка по
-/// ImportBatches.FileHash выполняется внутри EtlPipeline): одинаковое
-/// содержимое под разными именами — тот же файл, разное содержимое под одним
-/// именем — новый файл. Каталог queued зарезервирован под RabbitMQ (лаб. №3).
+/// ETL-пайплайн. Относительные пути каталогов разрешаются от корня репозитория
+/// (двумя уровнями выше ContentRootPath = src/Fssp.Labs). Новизна определяется
+/// по SHA-256 содержимого (проверка по ImportBatches.FileHash выполняется
+/// внутри EtlPipeline): одинаковое содержимое под разными именами — тот же
+/// файл, разное содержимое под одним именем — новый файл. Каталог queued
+/// зарезервирован под RabbitMQ (лаб. №3).
 /// </summary>
 public sealed class FileWatcherService(
     IServiceScopeFactory scopeFactory,
@@ -42,8 +44,16 @@ public sealed class FileWatcherService(
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private string ResolvePath(string path) => Path.GetFullPath(
-        Path.IsPathRooted(path) ? path : Path.Combine(environment.ContentRootPath, path));
+    private string ResolvePath(string path)
+    {
+        if (Path.IsPathRooted(path))
+            return Path.GetFullPath(path);
+
+        // Относительные пути (data/...) разрешаются от корня репозитория —
+        // двумя уровнями выше ContentRootPath (src/Fssp.Labs).
+        var repoRoot = Path.GetFullPath(Path.Combine(environment.ContentRootPath, "..", ".."));
+        return Path.GetFullPath(Path.Combine(repoRoot, path));
+    }
 
     private async Task ProcessIncomingAsync(
         string incoming, string processed, string failed, CancellationToken cancellationToken)

@@ -4,7 +4,8 @@
 
 - **`Services/TransportFileOptions.cs`** — настройки секции `TransportFiles`:
   `IncomingDirectory`, `QueuedDirectory`, `ProcessedDirectory`, `FailedDirectory`
-  (относительные пути разрешаются от `ContentRootPath`), `PollIntervalSeconds`.
+  (относительные пути разрешаются от корня репозитория — двумя уровнями выше
+  `ContentRootPath` = `src/Fssp.Labs`), `PollIntervalSeconds`.
 - **`Services/FileWatcherService.cs`** — `BackgroundService` на `PeriodicTimer`:
   каждый цикл перечисляет только `*.csv` верхнего уровня `incoming`. Файл сначала
   открывается `FileStream` с `FileShare.None` — недокопированный (занятый другим
@@ -53,11 +54,11 @@ sqlcmd -S GUNDONE\SQLEXPRESS -d ФССП -E -f 65001 -i src/Fssp.Labs/Data/seed_
 dotnet run --project src/Fssp.Labs --urls http://localhost:5000
 
 # Новый файл: обрабатывается и перемещается в data/processed
-cp samples/proceedings_second.csv src/Fssp.Labs/data/incoming/
+cp samples/proceedings_second.csv data/incoming/
 
 # Повтор содержимого под другим именем: дубликат по SHA-256,
 # новых производств нет, файл тоже уходит в processed
-cp samples/proceedings_second.csv src/Fssp.Labs/data/incoming/proceedings_second_copy.csv
+cp samples/proceedings_second.csv data/incoming/proceedings_second_copy.csv
 ```
 
 ## Результаты проверки (PollIntervalSeconds временно = 2)
