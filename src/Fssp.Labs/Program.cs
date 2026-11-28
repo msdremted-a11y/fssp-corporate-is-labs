@@ -1,0 +1,23 @@
+using Fssp.Labs.Api;
+using Fssp.Labs.Data;
+using Fssp.Labs.Etl;
+using Microsoft.EntityFrameworkCore;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var connectionString = builder.Configuration.GetConnectionString("Fssp");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "Строка подключения не задана. Укажите ConnectionStrings:Fssp через " +
+        "\"dotnet user-secrets set\" или переменную окружения ConnectionStrings__Fssp.");
+}
+
+builder.Services.AddDbContext<FsspDbContext>(options => options.UseSqlServer(connectionString));
+builder.Services.AddScoped<IEtlPipeline, EtlPipeline>();
+
+var app = builder.Build();
+
+app.MapImportEndpoints();
+
+app.Run();
