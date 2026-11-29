@@ -1,0 +1,20 @@
+# Лабораторная №3: локальный брокер RabbitMQ с Management UI.
+# Учётные данные guest/guest используются только для учебного контейнера.
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: fssp-rabbitmq
+    ports:
+      - "5672:5672"    # AMQP
+      - "15672:15672"  # Management UI / HTTP API
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+volumes:
+  rabbitmq-data:

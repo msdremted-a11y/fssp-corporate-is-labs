@@ -1,0 +1,3 @@
+﻿case_number;date;amount
+3-5007/2026;not-a-date;broken
+"незакрытая кавычка;;;обрыв строки
