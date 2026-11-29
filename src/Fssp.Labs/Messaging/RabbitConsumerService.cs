@@ -15,6 +15,11 @@ namespace Fssp.Labs.Messaging;
 /// считаются успешно обработанным файлом. Статус Failed или неожиданное
 /// исключение — файл в failed и BasicNackAsync(requeue: false), после чего
 /// брокер переносит сообщение в очередь ошибок fssp.imports.errors.
+///
+/// Недоступность брокера не останавливает хост: подключение, объявление
+/// топологии и цикл потребления выполняются в цикле переподключения
+/// с паузой 5 с между попытками (RabbitMQ.Client 7.x не имеет встроенного
+/// автоматического восстановления соединения).
 /// </summary>
 public sealed class RabbitConsumerService(
     IServiceScopeFactory scopeFactory,
@@ -24,11 +29,45 @@ public sealed class RabbitConsumerService(
     ILogger<RabbitConsumerService> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(5);
 
     private readonly RabbitMqOptions _options = rabbitOptions.Value;
     private readonly TransportFileOptions _transport = transportOptions.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var attempt = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await ConsumeAsync(stoppingToken);
+                attempt = 0;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                attempt++;
+                logger.LogWarning(ex,
+                    "Потребитель RabbitMQ отключён (попытка {Attempt}): брокер {Host}:{Port} недоступен " +
+                    "или соединение разорвано. Повтор через {Seconds} с, хост продолжает работу.",
+                    attempt, _options.HostName, _options.Port, (int)ReconnectDelay.TotalSeconds);
+                try
+                {
+                    await Task.Delay(ReconnectDelay, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private async Task ConsumeAsync(CancellationToken stoppingToken)
     {
         var factory = new ConnectionFactory
         {
@@ -43,6 +82,20 @@ public sealed class RabbitConsumerService(
         await RabbitTopology.DeclareAsync(channel, _options, stoppingToken);
         await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: 1, global: false, stoppingToken);
 
+        // В RabbitMQ.Client 7.x нет автоматического восстановления: разрыв
+        // соединения или канала отслеживаем сами и уходим на переподключение.
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConnectionShutdownAsync += (_, _) =>
+        {
+            disconnected.TrySetResult();
+            return Task.CompletedTask;
+        };
+        channel.ChannelShutdownAsync += (_, _) =>
+        {
+            disconnected.TrySetResult();
+            return Task.CompletedTask;
+        };
+
         var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += (_, eventArgs) => HandleMessageAsync(channel, eventArgs);
 
@@ -51,7 +104,12 @@ public sealed class RabbitConsumerService(
             "Потребитель запущен: очередь {Queue}, auto-ack отключён, очередь ошибок {ErrorQueue}.",
             _options.Queue, _options.ErrorQueue);
 
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        var stopRequested = Task.Delay(Timeout.Infinite, stoppingToken);
+        var finished = await Task.WhenAny(disconnected.Task, stopRequested);
+        if (finished == stopRequested)
+            return; // Штатная остановка хоста.
+
+        throw new IOException("Соединение или канал RabbitMQ закрыты брокером.");
     }
 
     private async Task HandleMessageAsync(IChannel channel, BasicDeliverEventArgs eventArgs)
@@ -67,8 +125,7 @@ public sealed class RabbitConsumerService(
             var pipeline = scope.ServiceProvider.GetRequiredService<IEtlPipeline>();
 
             EtlResult result;
-            await using (var stream = new FileStream(
-                             message.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await using (var stream = await OpenWithRetryAsync(message.FilePath))
             {
                 result = await pipeline.ProcessAsync(stream, message.FileName, CancellationToken.None);
             }
@@ -104,6 +161,28 @@ public sealed class RabbitConsumerService(
             if (message is not null)
                 TryMove(message.FilePath, Resolve(_transport.FailedDirectory));
             await NackSilentlyAsync(channel, eventArgs.DeliveryTag);
+        }
+    }
+
+    // Издатель сначала публикует сообщение и только потом перемещает файл из
+    // incoming в queued: в узком окне между этими действиями файла по адресу
+    // message.FilePath может ещё не быть. Короткий повтор закрывает эту гонку.
+    private async Task<FileStream> OpenWithRetryAsync(string path)
+    {
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                logger.LogWarning(
+                    "Файл {File} пока недоступен (попытка {Attempt}/{Max}), повтор через 400 мс.",
+                    path, attempt, maxAttempts);
+                await Task.Delay(400);
+            }
         }
     }
 
