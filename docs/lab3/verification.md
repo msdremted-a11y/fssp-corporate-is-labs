@@ -144,6 +144,9 @@ curl -s -u guest:guest -X POST -H "content-type: application/json" \
   ошибок — сходится. Обмены: `fssp.imports` и `fssp.imports.dead` — direct,
   durable.
 
+Скриншоты веб-консоли: `docs/lab3/rabbitmq-queues.png` (обе очереди) и
+`docs/lab3/rabbitmq-errors-queue.png` (детали очереди ошибок).
+
 ### Повторная проверка после правок по ревью
 
 - **Брокер остановлен при старте приложения** (`docker stop fssp-rabbitmq`):
