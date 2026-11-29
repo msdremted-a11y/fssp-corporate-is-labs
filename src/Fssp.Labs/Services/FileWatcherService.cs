@@ -50,11 +50,27 @@ public sealed class FileWatcherService(
     private async Task ProcessIncomingAsync(
         string incoming, string queued, CancellationToken cancellationToken)
     {
-        foreach (var path in Directory.EnumerateFiles(incoming, "*.csv", SearchOption.TopDirectoryOnly))
+        logger.LogDebug("Проверка каталога {Incoming} началась.", incoming);
+
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(incoming, "*.csv", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "Ошибка доступа к каталогу {Incoming}: проверка пропущена до следующего цикла.", incoming);
+            return;
+        }
+
+        var published = 0;
+        foreach (var path in files)
         {
             try
             {
-                await PublishFileAsync(path, queued, cancellationToken);
+                if (await PublishFileAsync(path, queued, cancellationToken))
+                    published++;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -66,9 +82,17 @@ public sealed class FileWatcherService(
                     "Файл {File} не опубликован из-за ошибки, повтор в следующем цикле.", path);
             }
         }
+
+        if (files.Length == 0)
+            logger.LogDebug(
+                "Проверка каталога {Incoming} завершена: новых файлов не найдено.", incoming);
+        else
+            logger.LogInformation(
+                "Проверка каталога {Incoming} завершена: найдено файлов {Found}, опубликовано {Published}.",
+                incoming, files.Length, published);
     }
 
-    private async Task PublishFileAsync(string path, string queued, CancellationToken cancellationToken)
+    private async Task<bool> PublishFileAsync(string path, string queued, CancellationToken cancellationToken)
     {
         byte[] bytes;
         await using (var stream = TryOpenExclusive(path))
@@ -78,7 +102,7 @@ public sealed class FileWatcherService(
                 logger.LogDebug(
                     "Файл {File} занят другим процессом (возможно, ещё копируется) — повтор в следующем цикле.",
                     path);
-                return;
+                return false;
             }
 
             using var buffer = new MemoryStream();
@@ -101,6 +125,7 @@ public sealed class FileWatcherService(
         await publisher.PublishAsync(message, cancellationToken);
         File.Move(path, target);
         logger.LogInformation("Файл {File} перемещён в очередь обработки: {Target}.", path, target);
+        return true;
     }
 
     private static FileStream? TryOpenExclusive(string path)

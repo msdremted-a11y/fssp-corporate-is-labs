@@ -120,6 +120,10 @@ public sealed class RabbitConsumerService(
             message = JsonSerializer.Deserialize<ImportMessage>(eventArgs.Body.Span, JsonOptions)
                 ?? throw new InvalidOperationException("Не удалось разобрать JSON-сообщение импорта.");
 
+            logger.LogDebug(
+                "Получено сообщение (тег доставки {DeliveryTag}): файл {FileName}, SHA-256 {FileHash}.",
+                eventArgs.DeliveryTag, message.FileName, message.FileHash);
+
             // DbContext scoped, поэтому доступ к БД — через отдельный scope на сообщение.
             using var scope = scopeFactory.CreateScope();
             var pipeline = scope.ServiceProvider.GetRequiredService<IEtlPipeline>();
@@ -208,6 +212,7 @@ public sealed class RabbitConsumerService(
         try
         {
             await channel.BasicAckAsync(deliveryTag, multiple: false);
+            logger.LogDebug("Сообщение {DeliveryTag} подтверждено (ack).", deliveryTag);
         }
         catch (Exception ex)
         {
@@ -220,6 +225,9 @@ public sealed class RabbitConsumerService(
         try
         {
             await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: false);
+            logger.LogDebug(
+                "Сообщение {DeliveryTag} отклонено (nack, requeue: false) — брокер перенесёт его в очередь ошибок.",
+                deliveryTag);
         }
         catch (Exception ex)
         {
