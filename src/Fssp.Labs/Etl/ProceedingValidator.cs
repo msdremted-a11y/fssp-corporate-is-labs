@@ -24,6 +24,15 @@ public static class ProceedingValidator
 {
     public static readonly string[] AllowedStatuses = ["Активно", "Приостановлено", "Окончено"];
 
+    private static readonly Dictionary<string, string> StatusNormalization = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Активно"] = "Активно",
+        ["Приостановлено"] = "Приостановлено",
+        ["Окончено"] = "Окончено",
+        ["в работе"] = "Активно",
+        ["завершено"] = "Окончено",
+    };
+
     private const string DateFormat = "dd.MM.yyyy";
 
     public static ValidationResult Validate(IReadOnlyList<CsvProceedingRecord> records)
@@ -49,7 +58,9 @@ public static class ProceedingValidator
                 rowErrors.Add(new RowError(r.RowNumber, "Предмет исполнения", "Поле «Предмет исполнения» обязательно."));
             if (string.IsNullOrWhiteSpace(status))
                 rowErrors.Add(new RowError(r.RowNumber, "Статус", "Поле «Статус» обязательно."));
-            else if (!AllowedStatuses.Contains(status))
+            else if (StatusNormalization.TryGetValue(status, out var canonicalStatus))
+                status = canonicalStatus;
+            else
                 rowErrors.Add(new RowError(r.RowNumber, "Статус",
                     $"Недопустимый статус «{status}». Допустимые: {string.Join(", ", AllowedStatuses)}."));
             if (string.IsNullOrWhiteSpace(personnelNumber))
