@@ -25,6 +25,9 @@ logs/*
 # Служебные файлы Superpowers
 .superpowers/
 
+# Локальные отчёты с персональными данными (отправляются на почту отдельно)
+reports/
+
 # ОС
 Thumbs.db
 Desktop.ini
